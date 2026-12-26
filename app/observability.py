@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from langfuse import Langfuse, propagate_attributes
@@ -52,6 +53,17 @@ def mask_spans(*, params: MaskOtelSpansParams) -> MaskOtelSpansResult:
         if changed:
             patches[identifier] = OtelSpanPatch(set_attributes=changed)
     return MaskOtelSpansResult(span_patches=patches)
+
+
+# The switches to a backup made during the current turn, as (what switched, why).
+_fallbacks: ContextVar[list[tuple[str, str]] | None] = ContextVar("fallbacks", default=None)
+
+
+def record_fallback(switch: str, reason: str) -> None:
+    """Note a switch to a backup, so the trace shows it. Pass fixed wording, never user text."""
+    fallbacks = _fallbacks.get()
+    if fallbacks is not None:
+        fallbacks.append((switch, reason))
 
 
 class Step:
@@ -106,7 +118,24 @@ class Tracing:
                 trace_name="helpdesk-turn",
             ),
         ):
-            yield Step(root, self._client.get_current_trace_id())
+            trace_id = self._client.get_current_trace_id()
+            fallbacks: list[tuple[str, str]] = []
+            token = _fallbacks.set(fallbacks)
+            try:
+                yield Step(root, trace_id)
+            finally:
+                _fallbacks.reset(token)
+                self._report_fallbacks(root, trace_id, fallbacks)
+
+    def _report_fallbacks(
+        self, root: Any, trace_id: str | None, fallbacks: list[tuple[str, str]]
+    ) -> None:
+        if not fallbacks:
+            return
+        summary = "; ".join(f"{switch} ({reason})" for switch, reason in fallbacks)
+        root.update(level="WARNING", status_message=f"Used a backup. {summary}")
+        for switch, reason in fallbacks:
+            self.score(trace_id, "fallback", switch, reason)
 
     @contextmanager
     def step(self, name: str, model: str, content: Any) -> Iterator[Step]:

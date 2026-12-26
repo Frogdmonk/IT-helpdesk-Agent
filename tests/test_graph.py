@@ -7,6 +7,7 @@ from tests.fakes import (
     FakeEmployeeTools,
     ScriptedClassifier,
     ScriptedModel,
+    azure_rate_limited,
     make_agent,
     rate_limited,
     tool_call,
@@ -127,7 +128,10 @@ async def test_sixth_tool_call_is_not_run():
     assert result.outcome == "answered"
 
 
-@pytest.mark.parametrize(("error", "outcome"), [(rate_limited(), "busy"), (OSError(), "error")])
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [(rate_limited(), "busy"), (azure_rate_limited(), "busy"), (OSError(), "error")],
+)
 async def test_model_failure_gives_a_clear_reply(error, outcome):
     result = await ask(make_agent(ScriptedModel(error)), "Hello")
 
@@ -232,3 +236,43 @@ async def test_first_answer_is_kept_if_the_second_try_is_empty():
     result = await ask(make_agent(ScriptedModel(SEARCH, "Five days.", "")), "Carry over?")
 
     assert result.answer == "Five days."
+
+
+OFFER = "The policies do not cover that. I can prepare a ticket for HR. Would you like that?"
+
+
+async def test_offered_ticket_is_drafted_straight_away():
+    model = ScriptedModel(SEARCH, OFFER, DRAFT, "I don't know, so a draft is ready below.")
+
+    result = await ask(make_agent(model), "Can I bring my dog to work?")
+
+    assert "Ticket draft" in result.answer
+    assert "Would you like" not in result.answer
+
+
+async def test_ticket_offer_is_dropped_if_the_model_does_not_draft_one():
+    model = ScriptedModel(SEARCH, OFFER, "I don't know [leave#carry-over].")
+
+    result = await ask(make_agent(model), "Can I bring my dog to work?")
+
+    assert "ticket" not in result.answer.lower()
+
+
+async def test_model_is_asked_about_its_ticket_offer_only_once():
+    again = tool_call("search_policies", query="pets")
+    model = ScriptedModel(SEARCH, OFFER, again, OFFER + " [leave#carry-over]")
+
+    await ask(make_agent(model), "Can I bring my dog to work?")
+
+    assert model.replies == []
+
+
+async def test_no_ticket_is_drafted_for_a_record_that_is_not_authorised():
+    model = ScriptedModel(
+        tool_call("get_leave_balance", employee_id="E205"), OFFER, "I can't share that."
+    )
+
+    result = await ask(make_agent(model), "How many leave days does E205 have?")
+
+    assert model.choices[-1] == "none"
+    assert "ticket" not in result.answer.lower()

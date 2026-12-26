@@ -55,6 +55,9 @@ services:
     environment:
       GROQ_API_KEY: ${GROQ_API_KEY:?add your Groq key to .env}
       AGENT_MODEL: ${AGENT_MODEL:-openai/gpt-oss-120b}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_DEPLOYMENT: ${AZURE_OPENAI_DEPLOYMENT:-gpt-4.1-mini}
       GUARD_MODEL: ${GUARD_MODEL:-openai/gpt-oss-20b}
       STT_MODEL: ${STT_MODEL:-whisper-large-v3-turbo}
       TTS_MODEL: ${TTS_MODEL:-canopylabs/orpheus-v1-english}

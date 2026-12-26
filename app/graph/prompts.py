@@ -37,6 +37,10 @@ ADD_CITATIONS = (
     "Your answer has no sources. Repeat it with the ID of each policy section it uses in square "
     "brackets. If it uses none of them, repeat it unchanged. Reply with the answer only."
 )
+DRAFT_OR_DROP = (
+    "You offered a ticket but did not prepare one. If the policies do not answer the question, "
+    "call create_ticket now. Otherwise repeat your answer without mentioning a ticket."
+)
 NO_ANSWER = "I couldn't work that out. Please try asking in a different way."
 DRAFT_NOTICE = (
     '\n\nTicket draft ({category}, {priority} priority): "{summary}"\nReply "yes" to create it.'

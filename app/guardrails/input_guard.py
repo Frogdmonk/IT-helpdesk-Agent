@@ -7,9 +7,10 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from groq import RateLimitError
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict
+
+from app.errors import RATE_LIMIT_ERRORS
 
 logger = logging.getLogger(__name__)
 MAX_MESSAGE_LENGTH = 1000
@@ -97,7 +98,7 @@ async def check_input(
             [SystemMessage(_CLASSIFIER_PROMPT), HumanMessage(payload)], config
         )
         return GuardVerdict(Classification.model_validate(result).label)
-    except RateLimitError:
+    except RATE_LIMIT_ERRORS:
         return GuardVerdict("busy")
     except Exception:
         logger.exception("Input guard failed; blocking the message")

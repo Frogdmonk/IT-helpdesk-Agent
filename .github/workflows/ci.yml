@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Lint and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.9"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -m "not integration" --cov=app --cov-fail-under=80
+
+  integration:
+    name: Docker build and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.dev.yml
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.9"
+          enable-cache: true
+      # The tests never call a model, so no real key is needed.
+      - run: sed 's/^GROQ_API_KEY=$/GROQ_API_KEY=not-used-in-ci/' .env.example > .env
+      - run: docker compose up -d --build --wait --wait-timeout 300
+      - run: uv sync --frozen
+      - run: uv run pytest -m integration
+      - run: curl --fail --silent http://127.0.0.1:8000/health
+      - if: failure()
+        run: docker compose logs --tail 100

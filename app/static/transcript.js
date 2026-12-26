@@ -8,7 +8,6 @@ const transcript = (() => {
     off_topic: "Outside HR and IT",
     guard_error: "Safety check unavailable",
   };
-  const stacked = window.matchMedia("(max-width: 860px)"); // steps sit above the answer
   const KEEPS_DRAFT = ["not_heard", "error"]; // after any other reply an older draft is gone
   const DRAFT = /\n*Ticket draft \((HR|IT), (low|medium|high) priority\): "([\s\S]*)"\nReply "yes" to create it\.\s*$/;
 
@@ -20,6 +19,9 @@ const transcript = (() => {
   }
 
   function toLatest() { log.scrollTop = log.scrollHeight; }
+
+  // Follows the answer itself, because an open list of steps can be taller than it.
+  function keepInView(node) { node.scrollIntoView({ block: "nearest" }); }
 
   // Handles **bold** and source numbers such as [1].
   function addInline(parent, text) {
@@ -92,7 +94,8 @@ const transcript = (() => {
         node.classList.remove("speaking");
         node.removeAttribute("aria-busy");
       }
-      if (next !== before || progress >= 1) toLatest();
+      if (!node.classList.contains("speaking")) keepInView(node);
+      else if (next !== before) keepInView(words[next - 1].span);
     };
   }
 
@@ -100,11 +103,10 @@ const transcript = (() => {
     const turn = element("article", "", "turn");
     const question = element("p", text, "question");
     const steps = element("details", "", "steps");
-    const title = element("summary", "Working");
+    const title = element("summary");
     const list = element("ol");
     const rows = new Map();
-    const started = performance.now();
-    steps.open = true;
+    let started = 0; // set by the first step, so time spent talking is not counted
     steps.hidden = true;
     steps.setAttribute("aria-live", "off"); // too chatty to be read out
     steps.append(title, list);
@@ -124,7 +126,7 @@ const transcript = (() => {
       remove() { turn.remove(); },
 
       step(event) {
-        steps.hidden = false;
+        started ||= performance.now();
         let row = rows.get(event.id);
         if (!row) {
           row = element("li");
@@ -141,9 +143,9 @@ const transcript = (() => {
       },
       finishSteps() {
         const seconds = ((performance.now() - started) / 1000).toFixed(1);
+        steps.hidden = !rows.size;
         title.textContent = `${rows.size} ${rows.size === 1 ? "step" : "steps"} in ${seconds}s`;
         list.querySelectorAll(".running").forEach((row) => { row.className = "stopped"; });
-        if (stacked.matches) steps.open = false;
       },
 
       // Shows the reply. With `spoken`, returns a function that reveals it word by word.
@@ -169,8 +171,8 @@ const transcript = (() => {
           }
           node.append(sources);
         }
-        turn.append(node);
-        toLatest();
+        steps.before(node); // the steps are a footnote to the answer
+        keepInView(node);
         if (!spoken) return null;
         return hideUntilSpoken(node, draft ? draft[0].length : 0);
       },

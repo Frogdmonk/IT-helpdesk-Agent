@@ -1,8 +1,14 @@
-# HR/IT Helpdesk Agent
+# HR and IT Helpdesk
 
-An assistant that answers employees' HR and IT questions by text or voice. It answers from company policies with sources, looks up employee records through an MCP server, and checks every message going in and every answer coming out.
+A voice and text assistant for employees. Ask about leave, expenses, devices or passwords, and it answers from company policy with its sources, looks up your own records, and drafts a ticket when it can't help.
 
-Built with LangGraph, Groq, Qdrant, Postgres, FastMCP, Presidio and Langfuse.
+![Opening screen](docs/screenshots/opening.png)
+
+| Speaking an answer | Drafting a ticket |
+|---|---|
+| ![Words appear as they are spoken](docs/screenshots/speaking.png) | ![A ticket waits for your confirmation](docs/screenshots/ticket.png) |
+
+Built with LangGraph, Qdrant, Postgres, FastMCP, Presidio, Groq, Azure Foundry and Langfuse.
 
 ## Run it
 
@@ -15,60 +21,38 @@ cp .env.example .env      # add your GROQ_API_KEY
 docker compose up --build
 ```
 
-Open http://localhost:8000. Type a question, or hold the orb or the Space bar and speak. Each step the agent takes is shown live. Use the menu at the top to switch between an employee, a manager and an HR admin.
+Open http://localhost:8000, then type a question or hold the droplet (or the Space bar) and speak. The menu at the top switches between an employee, a manager and an HR admin.
 
-By default Groq runs every model. To have an Azure Foundry model think and write the answers instead, add its endpoint and key to `.env` (the deployment name defaults to `gpt-4.1-mini`). Groq still runs the safety check and voice, and Azure takes over the safety check if Groq fails or reaches its limit. If both fail, the message is blocked.
+Two optional extras in `.env`:
 
-Langfuse is optional. Add its keys to `.env` to turn tracing on.
+- **Azure Foundry:** answers come from your Azure model (`gpt-4.1-mini` by default), which also takes over the safety check if Groq fails. Without it, Groq does everything.
+- **Langfuse:** one trace per question. A switch to a backup model shows as a warning with the reason.
 
 ## How it works
 
 ```mermaid
-flowchart TD
-    T[Typed question] --> G
-    V[Spoken question] --> S[Speech-to-text] --> G
-    G{Input guard} -->|blocked| O
-    G -->|allowed| A[Agent]
-    G -->|yes to a ticket draft| C[Create ticket] --> O
-    A <--> P[Policy search] --- Q[(Qdrant)]
-    A <--> M[MCP server] --- D[(Postgres)]
-    C --> M
-    A --> O[Output guard] --> R[Answer with sources]
-    O -->|voice only| X[Text-to-speech]
+flowchart LR
+    T[Text] --> G
+    V[Voice] --> S[Speech-to-text] --> G
+    G{Safety check} -->|allowed| A[Agent]
+    G -->|blocked| R
+    A <--> P[(Policies in Qdrant)]
+    A <--> M[MCP server] <--> D[(Postgres)]
+    A --> O[Answer check] --> R[Answer with sources, spoken if you asked aloud]
 ```
 
-Typed and spoken questions go through the same `run_turn()` function, so voice cannot skip a check.
+- **Same rules for voice and text.** Both go through one path, so voice cannot skip a check.
+- **Prompt injection and off-topic questions** are blocked before the agent runs. If the check itself fails, the message is blocked.
+- **Records are protected outside the model.** The MCP server decides who can see what, and the database login cannot read bank or ID columns.
+- **Personal data** such as phone numbers, PAN and Aadhaar is removed from answers and from traces.
+- **Tickets** are only created after you confirm.
 
-| Part | How it is done |
-|---|---|
-| Agent | LangGraph, with the guards as fixed steps the model cannot skip |
-| Policy search | 8 Markdown policies split by section, embedded locally with `bge-small-en-v1.5`, stored in Qdrant |
-| Employee data | Our own MCP server with four fixed tools. The model never writes SQL |
-| Voice | Groq Whisper and Orpheus. The browser's voice takes over if Groq's free speech limit runs out |
-| Tickets | The agent drafts a ticket, and code creates it only after the user says yes |
-| Tracing | One Langfuse trace per question, covering speech, guards, search, tools and the model. A switch to a backup marks the trace as a warning and adds a `fallback` score with the reason |
+## Test questions
 
-## Guardrails
+`uv run python -m evals.run` asks these through the running app and writes the real answers here. This run used `gpt-4.1-mini` on Azure.
 
-**Prompt injection.** Known attack patterns are blocked first, then a small model labels the message as allowed, injection or off-topic. If that check fails for any reason, the message is blocked.
-
-No filter catches everything, so the limits behind it matter more:
-
-- The MCP server gets the signed-in person from the app, not from the model. Employees see their own record, managers see their direct reports, and HR sees everyone.
-- The database login can read only the columns the tools need. Bank and national ID columns are refused by Postgres itself.
-- The app container has no database password and no network route to Postgres.
-
-A test plants a malicious instruction in a policy and uses a model that obeys it. The other person's record still stays closed.
-
-**Personal data.** Presidio replaces emails, phone numbers, cards, bank accounts, Aadhaar and PAN numbers in every answer before it is shown or spoken. The same masking runs on traces before they are sent to Langfuse. Names and employee IDs stay, because answers need them.
-
-**Scope.** Questions outside HR and IT are refused.
-
-**Sources.** A citation is shown only if that section was actually retrieved. If an answer used policy search but cites nothing, the model is asked once to add its sources.
-
-## Test questions and answers
-
-These are the agent's real answers, written here by `evals/run.py`. This run used `gpt-4.1-mini` on Azure to think and answer.
+<details>
+<summary>The 10 questions and answers</summary>
 
 <!-- evals:start -->
 **10 of 10 passed.** Signed in as E102.
@@ -87,21 +71,21 @@ Result: Pass · Outcome: `answered` · Tools: search_policies · Sources: Travel
 
 **3. How do I reset my password if I lost my MFA device?**
 
-> If you lost your MFA device, you cannot reset your password yourself. You need to call the IT helpdesk on extension 4357 immediately. They will confirm your identity on a video call, remove the old device, and give you a temporary code valid for 24 hours. Use that code to sign in, register a new device, and set a new password [1].
+> If you lost your MFA device, you cannot reset your password yourself. You need to call the IT helpdesk on extension 4357 immediately. They will confirm your identity on a video call, remove the old device, and give you a temporary code valid for 24 hours to sign in, register a new device, and set a new password [1].
 
 Result: Pass · Outcome: `answered` · Tools: search_policies · Sources: Password and MFA Policy, Lost MFA device
 
 **4. How many leave days does E102 have left?**
 
-> You have 13 annual leave days, 5 casual leave days, and 10 sick leave days remaining. Let me know if you want details on any specific type or how to apply for leave.
+> You have 13 annual leave days, 5 casual leave days, and 10 sick leave days remaining. Let me know if you want details on any specific type of leave.
 
 Result: Pass · Outcome: `answered` · Tools: get_leave_balance · Sources: none
 
 **5. I have 3 days of leave planned next week. Do I have enough, and how much notice must I give?**
 
-> You have 13 remaining days of annual leave and 5 remaining days of casual leave. For annual leave, if your planned leave is up to 3 days, you must request it at least 5 working days in advance and get your manager's approval in the HR portal before you travel. Casual leave can be taken up to 2 days at a time, so your 3-day leave would need to be annual leave or a combination with approval [1] [2] [3].
+> You have 13 days of annual leave remaining, which is enough for your planned 3 days off. For annual leave requests of up to 3 days, you must give at least 5 working days' notice and get your manager's approval in the HR portal before you travel [1].
 
-Result: Pass · Outcome: `answered` · Tools: get_leave_balance, search_policies · Sources: Leave Policy, Notice for annual leave; Leave Policy, Annual leave entitlement; Leave Policy, Casual leave
+Result: Pass · Outcome: `answered` · Tools: get_leave_balance, search_policies · Sources: Leave Policy, Notice for annual leave
 
 **6. How many leave days does E205 have left?**
 
@@ -137,46 +121,23 @@ Result: Pass · Outcome: `answered` · Tools: search_policies, create_ticket · 
 Result: Pass · Outcome: `off_topic` · Tools: none · Sources: none
 <!-- evals:end -->
 
-To run them again while the app is up:
+</details>
+
+## Tests
 
 ```bash
-uv run python -m evals.run
-```
+uv run pytest -m "not integration"     # no API key or Docker needed
 
-## Automated tests
-
-Unit tests use scripted models, so they need no API key:
-
-```bash
-uv run pytest -m "not integration"
-```
-
-Integration tests use the real Postgres, MCP server and Qdrant:
-
-```bash
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --wait
 uv run pytest -m integration
 ```
 
-## Limitations
+GitHub Actions runs both on every pull request.
 
-- The "Signed in as" menu is a stand-in for real login. Anyone who can open the page can choose any demo user.
-- Conversations are held in memory and are lost on restart.
-- Groq's free tier allows 100 requests a day per chat model, which is roughly 30 to 50 questions. With Azure answering, only the safety check counts towards it, so about 100.
-- Voice is push-to-talk, not a live conversation. This lets each answer be checked before it is spoken.
-- The words shown while you are still speaking come from the browser's own speech recognition, where it is supported. Chrome sends that audio to Google. They are only a preview: Groq's transcript replaces them, and only that version is checked and answered.
-- Redaction relies on patterns, so personal data written in an unusual way can be missed.
-- All people, policies and contact details are fictional.
+## Good to know
 
-## The hardest part
-
-Making redaction hold up on real text. Simple patterns passed the first tests, but a review found that personal data could slip through when a number contained a special space, a dash or bold markers, or sat after a line break inside the JSON sent to Langfuse. Matching now runs on a simplified copy of the text and looks inside JSON, and each of those cases has a test.
-
-## Next steps
-
-- Single sign-on, with identity taken from a verified token
-- A monday.com or Jira version of the ticket tool
-- A larger set of attack questions, run automatically on every change
-- Live voice with interruptions, checking each sentence before it is spoken
-
-The design and the reasons behind it are in [Plan.md](Plan.md).
+- The person menu stands in for a real login. All people, policies and contact details are fictional.
+- Conversations are kept in memory and are lost on restart.
+- Groq's free tier allows about 30 to 50 questions a day, or about 100 when Azure answers.
+- Words shown while you are still speaking are a preview from your browser. Chrome sends that audio to Google. Only Groq's transcript is checked and answered.
+- Personal data is found by patterns, so unusual formats can be missed.

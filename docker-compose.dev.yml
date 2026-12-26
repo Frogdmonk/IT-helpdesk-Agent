@@ -1,0 +1,9 @@
+# Opens the internal services to this machine only, for integration tests:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    ports: ["127.0.0.1:5433:5432"]
+  qdrant:
+    ports: ["127.0.0.1:6333:6333"]
+  mcp-server:
+    ports: ["127.0.0.1:8001:8001"]

@@ -121,6 +121,8 @@ def test_page_and_health_load(build):
     client, _, _ = build()
     assert "Hold to talk" in client.get("/").text
     assert client.get("/static/app.js").status_code == 200
+    for path in ("/", "/static/app.js", "/static/style.css"):
+        assert client.get(path).headers["cache-control"] == "no-cache"  # updates show at once
     assert client.get("/health").json() == {"status": "ok"}
     assert [p["id"] for p in client.get("/api/personas").json()] == ["E102", "E101", "E001"]
 

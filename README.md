@@ -15,7 +15,7 @@ cp .env.example .env      # add your GROQ_API_KEY
 docker compose up --build
 ```
 
-Open http://localhost:8000. Type a question, or hold **Hold to talk** and speak. Use the menu at the top to switch between an employee, a manager and an HR admin.
+Open http://localhost:8000. Type a question, or hold the orb or the Space bar and speak. Each step the agent takes is shown live. Use the menu at the top to switch between an employee, a manager and an HR admin.
 
 Langfuse is optional. Add its keys to `.env` to turn tracing on.
 
@@ -162,6 +162,7 @@ uv run pytest -m integration
 - Conversations are held in memory and are lost on restart.
 - Groq's free tier allows 100 requests a day per chat model, which is roughly 30 to 50 questions.
 - Voice is push-to-talk, not a live conversation. This lets each answer be checked before it is spoken.
+- The words shown while you are still speaking come from the browser's own speech recognition, where it is supported. Chrome sends that audio to Google. They are only a preview: Groq's transcript replaces them, and only that version is checked and answered.
 - Redaction relies on patterns, so personal data written in an unusual way can be missed.
 - All people, policies and contact details are fictional.
 

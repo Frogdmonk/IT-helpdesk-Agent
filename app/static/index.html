@@ -3,36 +3,46 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1f4f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#07171d" media="(prefers-color-scheme: dark)">
   <title>HR and IT Helpdesk</title>
   <link rel="icon" href="/static/icon.svg">
+  <link rel="preload" href="/static/fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="empty" data-state="idle">
   <header>
     <h1>HR and IT Helpdesk</h1>
-    <label>Signed in as <select id="persona"></select></label>
+    <select id="persona" aria-label="Signed in as"></select>
   </header>
 
-  <main id="log" aria-live="polite">
-    <section id="welcome">
-      <p>Ask about leave, expenses, benefits, devices, passwords or your own records.</p>
-      <div id="examples">
-        <button type="button">How many leave days does E102 have left?</button>
-        <button type="button">How many days of annual leave can I carry over?</button>
-        <button type="button">I lost my MFA device. How do I reset my password?</button>
-      </div>
-    </section>
-  </main>
+  <main id="log" aria-live="polite"></main>
 
-  <footer>
-    <button type="button" id="talk"><span id="talk-label">Hold to talk</span></button>
-    <form id="form">
-      <input id="message" maxlength="1000" autocomplete="off" aria-label="Your question"
-             placeholder="Or type your question">
-      <button type="submit">Send</button>
-    </form>
+  <section id="stage">
+    <button type="button" id="talk" aria-describedby="status">
+      <canvas id="orb" aria-hidden="true"></canvas>
+      <span id="talk-label">Hold to talk</span>
+      <span id="key-hint">or hold <kbd>Space</kbd></span>
+    </button>
     <p id="status" role="status"></p>
-  </footer>
+    <p id="greeting">What do you need?</p>
+    <div id="examples">
+      <button type="button">How many leave days does E102 have left?</button>
+      <button type="button">How many days of annual leave can I carry over?</button>
+      <button type="button">I lost my MFA device. How do I reset my password?</button>
+    </div>
+  </section>
+
+  <form id="form">
+    <input id="message" maxlength="1000" autocomplete="off" aria-label="Your question"
+           placeholder="Type a question">
+    <button type="submit" aria-label="Send">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5 10 4l5.5 5.5"/></svg>
+    </button>
+  </form>
+  <script src="/static/orb.js"></script>
+  <script src="/static/speech.js"></script>
+  <script src="/static/transcript.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

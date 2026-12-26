@@ -2,8 +2,9 @@
 
 import asyncio
 import base64
+import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastembed import TextEmbedding
 from groq import AsyncGroq
@@ -22,6 +23,7 @@ from app.config import Settings, get_settings
 from app.graph.build import build_graph
 from app.graph.run import HelpdeskAgent
 from app.graph.state import TurnResult
+from app.graph.steps import listen
 from app.llm import agent_model, guard_classifier
 from app.mcp_client import EmployeeTools
 from app.observability import Tracing
@@ -41,6 +43,7 @@ AUDIO_TYPES = {
     "audio/wav": "wav",
     "audio/x-wav": "wav",
 }
+STREAM_TYPE = "application/x-ndjson"
 SESSION_PATTERN = r"^[A-Za-z0-9-]{8,64}$"
 
 
@@ -96,6 +99,38 @@ def _body(result: TurnResult) -> dict[str, Any]:
     return asdict(result)
 
 
+# Turns keep running if the browser disconnects, so a ticket is never left half made.
+_running: set[asyncio.Task[None]] = set()
+
+
+async def respond(request: Request, work: Coroutine[Any, Any, dict[str, Any]]) -> Any:
+    """Return the result as JSON or, if the client asks, stream each step and then the result."""
+    if STREAM_TYPE not in request.headers.get("accept", ""):
+        return await work
+
+    events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    async def run() -> None:
+        try:
+            with listen(events.put_nowait):
+                events.put_nowait({"type": "result", "result": await work})
+        except Exception:
+            logger.exception("Request failed")
+            events.put_nowait({"type": "error"})
+        finally:
+            events.put_nowait(None)
+
+    task = asyncio.create_task(run())
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+
+    async def lines() -> AsyncIterator[str]:
+        while (event := await events.get()) is not None:
+            yield json.dumps(event) + "\n"
+
+    return StreamingResponse(lines(), media_type=STREAM_TYPE, headers={"Cache-Control": "no-store"})
+
+
 def create_app(service: HelpdeskService | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -117,6 +152,8 @@ def create_app(service: HelpdeskService | None = None) -> FastAPI:
         if not request.url.path.startswith(("/docs", "/openapi")):
             response.headers["Content-Security-Policy"] = "default-src 'self'; media-src data:"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        # Browsers may keep files but must check for a newer version before using them.
+        response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
     @app.get("/health")
@@ -127,18 +164,23 @@ def create_app(service: HelpdeskService | None = None) -> FastAPI:
     async def personas() -> list[dict[str, str]]:
         return [{"id": key, "name": name, "role": role} for key, (name, role) in PERSONAS.items()]
 
-    @app.post("/api/chat")
-    async def chat(request: Request, body: ChatRequest) -> dict[str, Any]:
+    @app.post("/api/chat", response_model=None)
+    async def chat(request: Request, body: ChatRequest) -> Any:
+        actor_id = _known(body.actor_id)
         service: HelpdeskService = request.app.state.service
-        return _body(await service.ask_text(body.message, _known(body.actor_id), body.session_id))
 
-    @app.post("/api/voice")
+        async def work() -> dict[str, Any]:
+            return _body(await service.ask_text(body.message, actor_id, body.session_id))
+
+        return await respond(request, work())
+
+    @app.post("/api/voice", response_model=None)
     async def voice(
         request: Request,
         audio: Annotated[UploadFile, File()],
         actor_id: Annotated[str, Form()],
         session_id: Annotated[str, Form(pattern=SESSION_PATTERN)],
-    ) -> dict[str, Any]:
+    ) -> Any:
         _known(actor_id)
         extension = AUDIO_TYPES.get((audio.content_type or "").split(";")[0].strip())
         if extension is None:
@@ -148,9 +190,13 @@ def create_app(service: HelpdeskService | None = None) -> FastAPI:
             raise HTTPException(413, "Recording is too large")
 
         service: HelpdeskService = request.app.state.service
-        reply = await service.ask_voice(data, f"question.{extension}", actor_id, session_id)
-        encoded = base64.b64encode(reply.audio).decode() if reply.audio else None
-        return {**_body(reply.result), "transcript": reply.transcript, "audio_base64": encoded}
+
+        async def work() -> dict[str, Any]:
+            reply = await service.ask_voice(data, f"question.{extension}", actor_id, session_id)
+            encoded = base64.b64encode(reply.audio).decode() if reply.audio else None
+            return {**_body(reply.result), "transcript": reply.transcript, "audio_base64": encoded}
+
+        return await respond(request, work())
 
     @app.get("/", include_in_schema=False)
     async def page() -> FileResponse:

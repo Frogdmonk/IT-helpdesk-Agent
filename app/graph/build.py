@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
@@ -21,8 +22,10 @@ from app.graph.prompts import (
     TICKET_CREATED,
 )
 from app.graph.state import PendingTicket, TicketDraft, TurnState
+from app.graph.steps import step
 from app.guardrails.input_guard import Classifier, check_input
 from app.guardrails.output_guard import check_output, has_citation
+from app.guardrails.pii import redact
 from app.rag.chunking import Chunk
 
 logger = logging.getLogger(__name__)
@@ -37,6 +40,19 @@ SEARCH_FIRST = (
     "No draft made. Call search_policies first and answer from it if you can. Draft a ticket only "
     "if the policies do not answer the question, or the employee asked for a ticket."
 )
+NOT_AUTHORISED = "not authorised"
+_BLOCK_REASONS = {
+    "injection": "Blocked: prompt injection",
+    "off_topic": "Blocked: not an HR or IT topic",
+    "too_long": "Blocked: message too long",
+    "busy": "Busy, so the message was not answered",
+    "guard_error": "Check failed, so the message was blocked",
+}
+_TOOL_STEPS = {
+    "get_leave_balance": "Checking leave balance",
+    "get_employee_profile": "Looking up employee record",
+    "get_assigned_assets": "Looking up assigned devices",
+}
 RECORDS_DOWN = "Employee records are unavailable right now."
 
 SearchPolicies = Callable[[str], Awaitable[list[Chunk]]]
@@ -79,6 +95,12 @@ _LOCAL_TOOLS = [
 ]
 
 
+def tool_step(name: str, args: dict[str, Any]) -> str:
+    label = _TOOL_STEPS.get(name, "Using employee records")
+    employee_id = re.sub(r"[\s-]", "", str(args.get("employee_id", ""))).upper()
+    return f"{label} for {employee_id}" if re.fullmatch(r"E[0-9]{3}", employee_id) else label
+
+
 def build_graph(
     model: Any,
     classifier: Classifier,
@@ -100,7 +122,12 @@ def build_graph(
         if state.get("pending_ticket") and is_confirmation(state["question"]):
             return {"outcome": "confirmed"}
         previous = state["history"][-1].content if state["history"] else None
-        verdict = await check_input(state["question"], previous, classifier, config)
+        with step("Safety check") as report:
+            verdict = await check_input(state["question"], previous, classifier, config)
+            if verdict.allowed:
+                report.detail = "Passed"
+            else:
+                report.stop(_BLOCK_REASONS[verdict.label])
         if verdict.allowed:
             return {"outcome": "allowed", "messages": [HumanMessage(state["question"])]}
         return {"outcome": verdict.label, "answer": REFUSALS[verdict.label]}
@@ -119,7 +146,10 @@ def build_graph(
         if not remote:
             prompt += f"\n\n{RECORDS_DOWN} Say so if the question needs them."
         conversation = [SystemMessage(prompt), *state["history"], *state["messages"]]
-        reply = await bound.ainvoke(conversation, config)
+        with step("Thinking") as report:
+            reply = await bound.ainvoke(conversation, config)
+            wants_tools = bool(reply.tool_calls) and not exhausted
+            report.detail = "Needs to look something up" if wants_tools else "Answer ready"
         if reply.tool_calls and not exhausted:
             return {"messages": [reply]}
         answer = reply.text.strip() if not reply.tool_calls else ""
@@ -129,9 +159,10 @@ def build_graph(
             and not state.get("draft")
             and not has_citation(answer)
         ):
-            retry = await model.bind_tools(offered, tool_choice="none").ainvoke(
-                [*conversation, reply, HumanMessage(ADD_CITATIONS)], config
-            )
+            with step("Adding sources"):
+                retry = await model.bind_tools(offered, tool_choice="none").ainvoke(
+                    [*conversation, reply, HumanMessage(ADD_CITATIONS)], config
+                )
             answer = retry.text.strip() or answer
         return {"messages": [reply], "outcome": "answered", "answer": answer or NO_ANSWER}
 
@@ -151,7 +182,10 @@ def build_graph(
                 text = "Tool limit reached. Answer with what you have."
             elif name == SEARCH_TOOL:
                 used.append(name)
-                found = await search_policies(str(args.get("query", "")))
+                with step("Searching policies") as report:
+                    found = await search_policies(str(args.get("query", "")))
+                    names = [f"{chunk.document}: {chunk.section}" for chunk in found]
+                    report.detail = "; ".join(names) or "Nothing relevant found"
                 retrieved.extend(chunk for chunk in found if chunk not in retrieved)
                 text = (
                     json.dumps([{"id": c.id, "text": f"{c.section}: {c.text}"} for c in found])
@@ -162,16 +196,26 @@ def build_graph(
                 text = SEARCH_FIRST
             elif name == TICKET_TOOL:
                 used.append(name)
-                try:
-                    draft = PendingTicket(**TicketDraft.model_validate(args).model_dump())
-                    text = "Draft ready. The app will show it and ask the employee to confirm."
-                except ValidationError as error:
-                    text = f"Invalid ticket: {error.errors(include_url=False)[0]['msg']}"
+                with step("Drafting a ticket") as report:
+                    try:
+                        draft = PendingTicket(**TicketDraft.model_validate(args).model_dump())
+                        text = "Draft ready. The app will show it and ask the employee to confirm."
+                        report.detail = "Waiting for your yes"
+                    except ValidationError as error:
+                        text = f"Invalid ticket: {error.errors(include_url=False)[0]['msg']}"
+                        report.stop("Details were incomplete")
             else:
                 used.append(name)
                 if remote is None:
                     remote = await employee_tools_or_none(state["actor_id"])
-                text = await run_employee_tool(remote.get(name), args, config)
+                with step(tool_step(name, args)) as report:
+                    text = await run_employee_tool(remote.get(name), args, config)
+                    if NOT_AUTHORISED in text:
+                        report.stop("Not authorised")
+                    elif text == RECORDS_DOWN:
+                        report.stop("Unavailable")
+                    elif text.startswith("Error:"):
+                        report.stop("Could not be used")
             replies.append(ToolMessage(text, tool_call_id=call["id"], name=name))
 
         return {"messages": replies, "tools_used": used, "retrieved": retrieved, "draft": draft}
@@ -188,10 +232,11 @@ def build_graph(
             return RECORDS_DOWN
 
     async def confirm_ticket(state: TurnState, config: RunnableConfig) -> TurnState:
-        tool = (await employee_tools(state["actor_id"]))[TICKET_TOOL]
-        result = json.loads(
-            _result_text(await tool.ainvoke(state["pending_ticket"].model_dump(), config))
-        )
+        with step("Creating the ticket"):
+            tool = (await employee_tools(state["actor_id"]))[TICKET_TOOL]
+            result = json.loads(
+                _result_text(await tool.ainvoke(state["pending_ticket"].model_dump(), config))
+            )
         return {
             "outcome": "answered",
             "answer": TICKET_CREATED.format(number=result["ticket_number"]),
@@ -202,7 +247,13 @@ def build_graph(
         answer = state["answer"]
         if state.get("draft"):
             answer += DRAFT_NOTICE.format(**state["draft"].model_dump())
-        checked, sources = check_output(answer, state.get("retrieved", []))
+        with step("Checking the answer") as report:
+            checked, sources = check_output(answer, state.get("retrieved", []))
+            if redact(answer) != answer:
+                report.detail = "Personal data hidden"
+            elif sources:
+                plural = "s" if len(sources) > 1 else ""
+                report.detail = f"{len(sources)} source{plural} confirmed"
         return {"answer": checked, "sources": sources}
 
     graph = StateGraph(TurnState)

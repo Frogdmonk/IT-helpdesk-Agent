@@ -73,7 +73,9 @@ async def build_service(settings: Settings) -> HelpdeskService:
 
 
 async def warn_about_missing_models(groq: AsyncGroq, settings: Settings) -> None:
-    wanted = {settings.agent_model, settings.guard_model, settings.stt_model, settings.tts_model}
+    wanted = {settings.guard_model, settings.stt_model, settings.tts_model}
+    if not settings.azure_enabled:
+        wanted.add(settings.agent_model)
     try:
         available = {model.id for model in (await groq.models.list()).data}
     except Exception as error:

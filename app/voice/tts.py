@@ -8,8 +8,11 @@ import wave
 
 from groq import AsyncGroq
 
+from app.observability import record_fallback
+
 logger = logging.getLogger(__name__)
 MAX_PIECE = 200
+BROWSER_VOICE = "voice: Groq to browser"
 MAX_PIECES = 5  # longer answers use the browser's voice, to save the daily allowance
 
 
@@ -55,13 +58,17 @@ class Speaker:
     async def synthesize(self, text: str) -> bytes | None:
         """Return WAV audio, or None when the browser should read the text instead."""
         pieces = split_for_tts(text)
-        if not pieces or len(pieces) > MAX_PIECES:
+        if not pieces:
+            return None
+        if len(pieces) > MAX_PIECES:
+            record_fallback(BROWSER_VOICE, "Long answer")
             return None
         try:
             return join_wavs(await asyncio.gather(*(self._speak(piece) for piece in pieces)))
         except Exception as error:
             # The written answer is still fine, so losing the voice must not fail the turn.
             logger.warning("Speech failed, using the browser voice: %s", type(error).__name__)
+            record_fallback(BROWSER_VOICE, type(error).__name__)
             return None
 
     async def _speak(self, piece: str) -> bytes:

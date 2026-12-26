@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import httpx
+import openai
 from groq import RateLimitError
 from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool, ToolException
@@ -18,6 +19,13 @@ CARRY = Chunk("leave#carry-over", "Leave Policy", "Carry over", "Up to 5 days.")
 def rate_limited() -> RateLimitError:
     request = httpx.Request("POST", "https://groq.test")
     return RateLimitError("slow down", response=httpx.Response(429, request=request), body=None)
+
+
+def azure_rate_limited() -> openai.RateLimitError:
+    request = httpx.Request("POST", "https://azure.test")
+    return openai.RateLimitError(
+        "slow down", response=httpx.Response(429, request=request), body=None
+    )
 
 
 def tool_call(name: str, **args) -> AIMessage:

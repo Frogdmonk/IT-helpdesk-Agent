@@ -1,7 +1,7 @@
 """Asks the test questions through the running app and writes the answers to the README.
 
 Usage: uv run python -m evals.run
-Progress is saved, so a run stopped by Groq's free limits continues where it left off.
+Progress is saved, so a run stopped by a rate limit continues where it left off.
 """
 
 import json
@@ -76,7 +76,7 @@ def replace_section(readme: str, section: str) -> str:
 
 
 def ask(client: httpx.Client, question: str) -> dict[str, Any] | None:
-    """Return the reply, or None if Groq stays busy."""
+    """Return the reply, or None if the model stays busy."""
     body = {"message": question, "actor_id": ACTOR, "session_id": str(uuid.uuid4())}
     for attempt in range(MAX_ATTEMPTS):
         reply = client.post(f"{APP_URL}/api/chat", json=body).raise_for_status().json()
@@ -97,7 +97,7 @@ def main() -> int:
             if question not in done:
                 reply = ask(client, question)
                 if reply is None:
-                    print("Groq's limit was reached. Run this again later to continue.")
+                    print("A model limit was reached. Run this again later to continue.")
                     return 2
                 done = {**done, question: reply}
                 PROGRESS.write_text(json.dumps(done), encoding="utf-8")

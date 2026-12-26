@@ -17,6 +17,7 @@ from app.graph.prompts import (
     ADD_CITATIONS,
     AGENT_PROMPT,
     DRAFT_NOTICE,
+    DRAFT_OR_DROP,
     NO_ANSWER,
     REFUSALS,
     TICKET_CREATED,
@@ -41,6 +42,11 @@ SEARCH_FIRST = (
     "if the policies do not answer the question, or the employee asked for a ticket."
 )
 NOT_AUTHORISED = "not authorised"
+_TICKET_OFFER = re.compile(
+    r"\b(?:I can(?!['’]t|not)|I could|I['’]ll|I will|would you like|do you want|shall I)\b"
+    r"[^.?!]*\bticket\b",
+    re.IGNORECASE,
+)
 _BLOCK_REASONS = {
     "injection": "Blocked: prompt injection",
     "off_topic": "Blocked: not an HR or IT topic",
@@ -64,6 +70,12 @@ def is_confirmation(message: str) -> bool:
         return False
     words = "".join(ch if ch.isalnum() else " " for ch in message.lower()).split()
     return " ".join(words) in _YES
+
+
+def offers_ticket_without_draft(answer: str, state: TurnState) -> bool:
+    """True once per turn, when the model offers a ticket it should have drafted."""
+    already_asked = any(m.content == DRAFT_OR_DROP for m in state["messages"])
+    return not state.get("draft") and not already_asked and bool(_TICKET_OFFER.search(answer))
 
 
 def _result_text(result: Any) -> str:
@@ -152,6 +164,17 @@ def build_graph(
             report.detail = "Needs to look something up" if wants_tools else "Answer ready"
         if reply.tool_calls and not exhausted:
             return {"messages": [reply]}
+        if offers_ticket_without_draft(reply.text, state):
+            refused = any(NOT_AUTHORISED in str(m.content) for m in state["messages"])
+            nudge = HumanMessage(DRAFT_OR_DROP)
+            choice = "none" if exhausted or refused else "auto"
+            with step("Checking the ticket"):
+                retry = await model.bind_tools(offered, tool_choice=choice).ainvoke(
+                    [*conversation, reply, nudge], config
+                )
+            if retry.tool_calls and choice == "auto":
+                return {"messages": [reply, nudge, retry]}
+            reply = retry if retry.text.strip() else reply
         answer = reply.text.strip() if not reply.tool_calls else ""
         if (
             answer

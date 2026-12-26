@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 from weakref import WeakValueDictionary
 
-from groq import RateLimitError
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 
+from app.errors import RATE_LIMIT_ERRORS
 from app.graph.build import is_confirmation
 from app.graph.prompts import REFUSALS
 from app.graph.state import Channel, PendingTicket, TurnResult
@@ -68,7 +68,7 @@ class HelpdeskAgent:
                 config,
             )
         except Exception as error:
-            busy = isinstance(error, RateLimitError)
+            busy = isinstance(error, RATE_LIMIT_ERRORS)
             if not busy:
                 logger.exception("Turn failed")
             # A failed yes can be sent again. The request ID prevents a duplicate ticket.

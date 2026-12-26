@@ -80,7 +80,7 @@ Text and voice both call `run_turn()`. There is no second route to the model, so
 | Speech-to-text | `whisper-large-v3-turbo` |
 | Text-to-speech | `canopylabs/orpheus-v1-english` (preview) |
 
-Model names are set in `.env`. The chat models are called through LangChain, so moving to another provider later is a small change.
+Model names are set in `.env`. The chat models are called through LangChain, so the provider is a small choice: when Azure Foundry settings are present, that model (`gpt-4.1-mini` by default) replaces Groq for the agent. The safety check stays on Groq with Azure as its backup, and voice stays on Groq with the browser as its backup. Langfuse records every switch.
 
 ### Working within Groq's free limits
 

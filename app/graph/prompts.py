@@ -41,6 +41,11 @@ DRAFT_OR_DROP = (
     "You offered a ticket but did not prepare one. If the policies do not answer the question, "
     "call create_ticket now. Otherwise repeat your answer without mentioning a ticket."
 )
+DRAFT_REQUESTED = (
+    "The employee asked for a ticket but no draft was made. Call create_ticket now, then give your "
+    "answer."
+)
+DROP_OFFER = "Repeat your answer without mentioning a ticket."
 NO_ANSWER = "I couldn't work that out. Please try asking in a different way."
 DRAFT_NOTICE = (
     '\n\nTicket draft ({category}, {priority} priority): "{summary}"\nReply "yes" to create it.'

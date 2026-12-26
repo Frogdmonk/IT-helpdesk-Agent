@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from app.guardrails.pii import redact
 from app.rag.chunking import Chunk
 
-_CITATION = re.compile(r"\s*[\[【]([a-z0-9-]+#[a-z0-9-]+)[\]】]")
+_SECTION_ID = r"[a-z0-9-]+#[a-z0-9-]+"
+# One bracket may hold several IDs, for example [leave#notice, leave#sick-leave].
+_CITATION = re.compile(rf"\s*[\[【]({_SECTION_ID}(?:\s*[,;]\s*{_SECTION_ID})*)[\]】]")
 
 
 @dataclass(frozen=True)
@@ -20,14 +22,18 @@ def has_citation(answer: str) -> bool:
     return _CITATION.search(answer) is not None
 
 
+def _split(group: str) -> list[str]:
+    return re.split(r"\s*[,;]\s*", group)
+
+
 def check_output(answer: str, retrieved: list[Chunk]) -> tuple[str, list[Source]]:
     known = {chunk.id: chunk for chunk in retrieved}
-    cited = [name for name in dict.fromkeys(_CITATION.findall(answer)) if name in known]
+    names = [name for group in _CITATION.findall(answer) for name in _split(group)]
+    cited = [name for name in dict.fromkeys(names) if name in known]
     numbers = {name: number for number, name in enumerate(cited, start=1)}
 
     def replace(match: re.Match[str]) -> str:
-        number = numbers.get(match[1])
-        return f" [{number}]" if number else ""
+        return "".join(f" [{numbers[name]}]" for name in _split(match[1]) if name in numbers)
 
     sources = [Source(numbers[n], known[n].document, known[n].section) for n in cited]
     return redact(_CITATION.sub(replace, answer)).strip(), sources

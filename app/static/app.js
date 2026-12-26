@@ -35,7 +35,7 @@ function setOpening(isOpening) {
   const y = from.y + from.height / 2 - (to.y + to.height / 2);
   droplet.animate(
     [{ transform: `translate(${x}px, ${y}px) scale(${from.width / to.width})` }, { transform: "none" }],
-    { duration: 900, easing: "cubic-bezier(.22, 1, .3, 1)" },
+    { duration: 800, easing: "cubic-bezier(.22, 1, .3, 1)" },
   );
 }
 
@@ -95,7 +95,10 @@ async function send(url, options, turn) {
     const response = await fetch(url, { method: "POST", ...options, headers });
     if (!response.ok) throw new Error(`Request failed (${response.status})`);
     const reply = await readEvents(response, (event) => {
-      if (event.type === "step") turn.step(event);
+      if (event.type === "step") {
+        turn.step(event);
+        if (event.status === "running") $("talk-label").textContent = event.label;
+      }
       if (event.type === "transcript") turn.setQuestion(event.text, false);
     });
     return usedSession === sessionId ? reply : null; // the user switched person meanwhile

@@ -1,22 +1,21 @@
 "use strict";
 
 // A glass droplet drawn on the GPU. Sound moves its surface and the pigment inside shows the
-// state: petrol when ready, coral when listening, ice when thinking, green when speaking.
+// state: petrol when ready, coral when listening, blue when thinking, aqua when speaking.
 const orb = (() => {
   const VERTEX = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
   const FRAGMENT = `
 precision highp float;
 uniform vec2 size;
 uniform float time, level;
-uniform vec3 deep, bright, pale;
+uniform vec3 deep, bright, pale, accent;
 const float REACH = 1.0; // no part of the droplet is further out than this
 const float HIT = 0.002;
 
+// Always close to a true sphere: sound lights the droplet from inside rather than denting it.
 float surface(vec3 p) {
-  vec3 q = p * 2.2;
-  float swell = sin(q.x + time * 1.5) * sin(q.y * 1.1 - time * 1.2) + sin(q.z * 1.2 + q.y + time);
-  float ripple = sin(q.x * 2.3 - time * 3.1) * sin(q.y * 2.1 + time * 2.7) * sin(q.z * 2.0 + time);
-  return length(p) - 0.8 - swell * (0.012 + level * 0.062) - ripple * level * 0.016;
+  float swell = sin(p.x * 1.9 + time * 0.9) * sin(p.y * 1.7 - time * 0.7) + sin(p.z * 1.8 + time * 0.8);
+  return length(p) - 0.8 - level * 0.035 - swell * (0.005 + level * 0.012);
 }
 
 vec3 normalAt(vec3 p) {
@@ -25,30 +24,17 @@ vec3 normalAt(vec3 p) {
                    e.yxy * surface(p + e.yxy) + e.xxx * surface(p + e.xxx));
 }
 
-// A studio: one broad, soft light above, a strip light at the left, a low bounce from the table.
-float studio(vec3 d) {
-  float box = smoothstep(0.5, 0.86, d.y) * (1.0 - smoothstep(0.2, 0.72, abs(d.x + 0.16))) * 0.9;
-  float strip = smoothstep(0.45, 0.98, -d.x) * (1.0 - smoothstep(0.2, 0.6, abs(d.y - 0.1))) * 0.3;
-  return box + strip + smoothstep(0.75, 1.0, -d.y) * 0.25;
-}
-
-// Looks through the glass at drifting pigment, nearest layers first, so colours stay clear.
-vec3 pigment(vec3 p, vec3 direction) {
-  vec3 colour = vec3(0.0);
-  float light = 1.0;
-  for (int i = 0; i < 6; i++) {
-    vec3 q = (p + direction * (0.1 + float(i) * 0.24)) * 1.25;
-    q += 0.7 * sin(q.yzx * 1.6 + vec3(0.5, 0.37, 0.43) * time);
-    q += 0.35 * sin(q.zxy * 2.6 - vec3(0.31, 0.45, 0.39) * time);
-    float flow = 0.5 + 0.5 * sin(q.x * 1.7 + q.y * 1.4 + q.z * 1.2);
-    float vein = pow(0.5 + 0.5 * sin(q.y * 2.7 - q.x * 1.6 + 1.0), 7.0);
-    vec3 layer = mix(deep, bright, smoothstep(0.25, 0.8, flow));
-    layer = mix(layer, pale, vein * 0.9);
-    float cover = 0.2 + 0.5 * smoothstep(0.35, 0.85, flow) + 0.2 * vein;
-    colour += layer * cover * light;
-    light *= 1.0 - cover;
-  }
-  return colour + deep * light;
+// One sheet of slowly folding colour. Folding smooth waves into each other keeps it silky.
+vec3 silk(vec2 q, float shift) {
+  float t = time * 0.5 + shift;
+  q += 0.38 * sin(q.yx * 2.1 + vec2(t, 1.3 - t * 0.8));
+  q += 0.24 * sin(q.yx * 3.3 + vec2(2.1 - t * 1.1, t * 0.9));
+  float body = 0.5 + 0.5 * sin(q.x * 1.6 + q.y * 1.9 + t * 0.4);
+  float tint = 0.5 + 0.5 * sin(q.x * 2.3 - q.y * 1.3 - t * 0.5 + 1.2);
+  float fold = pow(0.5 + 0.5 * sin(q.y * 2.9 - q.x * 1.5 + t * 0.6), 4.0);
+  vec3 colour = mix(deep, bright, smoothstep(0.05, 0.9, body));
+  colour = mix(colour, accent, smoothstep(0.45, 1.0, tint) * 0.7);
+  return colour + (pale - colour) * fold * (0.42 + 0.3 * level);
 }
 
 void main() {
@@ -73,25 +59,31 @@ void main() {
   if (gap < HIT) for (int i = 0; i < 3; i++) p += ray * surface(p) * 0.9;
 
   vec3 n = normalAt(p);
-  float facing = clamp(n.z, 0.0, 1.0);
-  float fresnel = pow(1.0 - facing, 3.0);
-  vec3 colour = pigment(p, refract(ray, n, 0.72));
-  // Glass is dark just inside its rim, and gathers light on the side away from the lamp.
-  colour = mix(colour, deep * 0.8, (1.0 - smoothstep(0.2, 0.62, facing)) * 0.6);
-  float gathered = pow(clamp(dot(n, normalize(vec3(0.42, -0.72, 0.5))), 0.0, 1.0), 5.0);
-  colour += mix(bright, pale, 0.45) * gathered * 0.5;
-  colour = mix(colour, mix(bright, pale, 0.5), pow(1.0 - facing, 5.0) * 0.85);
-  colour += studio(reflect(ray, n)) * (0.5 + 0.5 * fresnel);
-  colour += bright * level * 0.16;
+  float rim = 1.0 - clamp(n.z, 0.0, 1.0);
+  // The ball acts as a lens: colour is magnified in the middle and squeezed at the edge.
+  vec2 seen = n.xy * (0.62 + 0.5 * rim);
+  vec3 colour = mix(silk(seen * 1.25 + 0.7, 9.0), silk(seen, 0.0), 0.62);
+  // Light from the voice, gathered at the centre.
+  colour += mix(bright, pale, 0.7) * exp(-dot(n.xy, n.xy) * 3.6) * level * 0.4;
+  // Depth at the lower edge, then the thin bright line where glass catches the room.
+  colour *= 1.0 - 0.5 * smoothstep(0.3, 0.95, rim) * (0.75 - 0.25 * n.y);
+  colour += mix(bright, pale, 0.45) * pow(rim, 5.0) * 0.8;
+  // A broad soft light resting on top, and its glow pooling underneath.
+  float top = smoothstep(0.25, 1.0, dot(n, normalize(vec3(-0.25, 0.86, 0.42))));
+  colour += (1.0 - colour) * top * top * 0.5;
+  float pool = pow(max(dot(n, normalize(vec3(0.22, -0.82, 0.5))), 0.0), 6.0);
+  colour += mix(bright, pale, 0.3) * pool * 0.38;
+  // Roll off gently near white so highlights never burn out.
+  colour = mix(colour, 0.82 + 0.18 * (1.0 - exp(-(colour - 0.82) * 5.5)), step(0.82, colour));
   gl_FragColor = vec4(min(colour, 1.0) * edge, edge);
 }`;
 
   const PIGMENTS = {
-    idle: ["#06566e", "#3fc9cb", "#e4fffb"],
-    listening: ["#d8401f", "#ff9a5f", "#fff1e0"],
-    thinking: ["#3d6184", "#a3c5e0", "#f2f8fd"],
-    speaking: ["#07706a", "#5fdcab", "#f3ffe6"],
-    refused: ["#8a1a2b", "#ee6f72", "#ffe8e4"],
+    idle: ["#04506a", "#17a3b5", "#d9fff6", "#2f7fe0"],
+    listening: ["#d3341c", "#ff7a3d", "#fff1da", "#ff3f7d"],
+    thinking: ["#2b4fb0", "#5f9bf5", "#eef6ff", "#a06cf0"],
+    speaking: ["#04758a", "#18cbb8", "#effff4", "#2f9bff"],
+    refused: ["#8f1530", "#e8505f", "#ffe9e4", "#c13b93"],
   };
   const SPEED = { idle: 0.45, listening: 1, thinking: 1.9, speaking: 1 };
   const MAX_PIXELS = 560;
@@ -137,7 +129,7 @@ void main() {
   gl.vertexAttribPointer(gl.getAttribLocation(program, "p"), 2, gl.FLOAT, false, 0, 0);
   const at = (name) => gl.getUniformLocation(program, name);
   const uniforms = { size: at("size"), time: at("time"), level: at("level") };
-  const colourUniforms = [at("deep"), at("bright"), at("pale")];
+  const colourUniforms = [at("deep"), at("bright"), at("pale"), at("accent")];
 
   let level = 0;
   let time = 8;
@@ -161,6 +153,7 @@ void main() {
     const wanted = palettes[tone] ?? palettes[state];
     colours = colours.map((rgb, i) => rgb.map((c, j) => c + (wanted[i][j] - c) * 0.07));
 
+    canvas.parentElement.style.setProperty("--level", level.toFixed(3)); // the glow follows too
     resize();
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.uniform2f(uniforms.size, canvas.width, canvas.height);

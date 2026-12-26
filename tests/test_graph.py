@@ -2,7 +2,8 @@ import asyncio
 
 import pytest
 
-from app.graph.build import is_confirmation
+from app.graph.build import is_confirmation, ticket_nudge
+from app.graph.prompts import DRAFT_OR_DROP, DRAFT_REQUESTED
 from tests.fakes import (
     FakeEmployeeTools,
     ScriptedClassifier,
@@ -276,3 +277,70 @@ async def test_no_ticket_is_drafted_for_a_record_that_is_not_authorised():
 
     assert model.choices[-1] == "none"
     assert "ticket" not in result.answer.lower()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I can prepare a helpdesk ticket for you.",
+        "If you need help, I can help you create a ticket for HR.",
+        "Would you like me to raise a ticket?",
+        "Shall I open a ticket with IT?",
+    ],
+)
+def test_ticket_offers_are_recognised(answer):
+    assert ticket_nudge(answer, {"messages": []}) == DRAFT_OR_DROP
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I can confirm that the policy says to raise a ticket with IT.",
+        "I can see your ticket is still open.",
+        "I will not create a ticket.",
+        "I can't create a ticket for that.",
+        "Raise a ticket with IT within 24 hours.",
+    ],
+)
+def test_other_mentions_of_tickets_are_left_alone(answer):
+    assert ticket_nudge(answer, {"messages": []}) is None
+
+
+async def test_words_in_the_question_do_not_stop_a_draft():
+    model = ScriptedModel(SEARCH, OFFER, DRAFT, "A draft is ready below.")
+
+    result = await ask(make_agent(model), "Why am I not authorised to install apps?")
+
+    assert "Ticket draft" in result.answer
+
+
+async def test_answer_survives_when_the_ticket_check_fails():
+    model = ScriptedModel(OFFER, OSError())
+
+    result = await ask(make_agent(model), "Can I bring my dog to work?")
+
+    assert result.outcome == "answered"
+    assert result.answer == OFFER
+
+
+@pytest.mark.parametrize(
+    ("question", "nudge"),
+    [
+        ("My laptop screen is cracked, please raise a ticket", DRAFT_REQUESTED),
+        ("Create an IT ticket: the printer is jammed", DRAFT_REQUESTED),
+        ("Can you open a new ticket with HR?", DRAFT_REQUESTED),
+        ("How do I raise a ticket?", None),
+        ("Please do not raise a ticket", None),
+        ("What happened to my ticket?", None),
+    ],
+)
+def test_direct_ticket_requests_are_recognised(question, nudge):
+    assert ticket_nudge("Contact IT.", {"question": question, "messages": []}) == nudge
+
+
+async def test_requested_ticket_is_drafted_even_if_the_model_forgets():
+    model = ScriptedModel(SEARCH, "Contact IT.", DRAFT, "A draft is ready below.")
+
+    result = await ask(make_agent(model), "My laptop will not start, please raise a ticket")
+
+    assert "Ticket draft" in result.answer

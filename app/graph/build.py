@@ -18,6 +18,8 @@ from app.graph.prompts import (
     AGENT_PROMPT,
     DRAFT_NOTICE,
     DRAFT_OR_DROP,
+    DRAFT_REQUESTED,
+    DROP_OFFER,
     NO_ANSWER,
     REFUSALS,
     TICKET_CREATED,
@@ -42,9 +44,17 @@ SEARCH_FIRST = (
     "if the policies do not answer the question, or the employee asked for a ticket."
 )
 NOT_AUTHORISED = "not authorised"
+# A direct request, but not a question such as "how do I raise a ticket?"
+_TICKET_REQUEST = re.compile(
+    r"(?:^|[.!?,;:]|\b(?:please|and|can you|could you|i want to|i need to|i'd like to)\b)\s*"
+    r"(?:please\s+)?(?:create|raise|open|log|file|submit|make|prepare|draft)\b"
+    r"(?:\s+(?!not\b)[\w-]+){0,4}\s+ticket\b",
+    re.IGNORECASE,
+)
 _TICKET_OFFER = re.compile(
-    r"\b(?:I can(?!['’]t|not)|I could|I['’]ll|I will|would you like|do you want|shall I)\b"
-    r"[^.?!]*\bticket\b",
+    r"\b(?:I can|I could|I['’]ll|I will|would you like|do you want|want me|shall I)"
+    r"(?:\s+(?:me|to|also|help|you|then))*"
+    r"\s+(?:create|prepare|raise|draft|open|submit|make|log|file)\b[^.?!]*\bticket\b",
     re.IGNORECASE,
 )
 _BLOCK_REASONS = {
@@ -72,10 +82,21 @@ def is_confirmation(message: str) -> bool:
     return " ".join(words) in _YES
 
 
-def offers_ticket_without_draft(answer: str, state: TurnState) -> bool:
-    """True once per turn, when the model offers a ticket it should have drafted."""
-    already_asked = any(m.content == DRAFT_OR_DROP for m in state["messages"])
-    return not state.get("draft") and not already_asked and bool(_TICKET_OFFER.search(answer))
+def ticket_nudge(answer: str, state: TurnState) -> str | None:
+    """What to tell the model, once per turn, when a ticket draft is missing."""
+    asked_before = any(m.content in (DRAFT_OR_DROP, DRAFT_REQUESTED) for m in state["messages"])
+    if state.get("draft") or asked_before:
+        return None
+    refused = any(
+        NOT_AUTHORISED in str(m.content)
+        for m in state["messages"]
+        if isinstance(m, ToolMessage) and m.name != SEARCH_TOOL
+    )
+    if _TICKET_REQUEST.search(state.get("question", "")) and not refused:
+        return DRAFT_REQUESTED
+    if _TICKET_OFFER.search(answer):
+        return DROP_OFFER if refused else DRAFT_OR_DROP
+    return None
 
 
 def _result_text(result: Any) -> str:
@@ -164,14 +185,18 @@ def build_graph(
             report.detail = "Needs to look something up" if wants_tools else "Answer ready"
         if reply.tool_calls and not exhausted:
             return {"messages": [reply]}
-        if offers_ticket_without_draft(reply.text, state):
-            refused = any(NOT_AUTHORISED in str(m.content) for m in state["messages"])
-            nudge = HumanMessage(DRAFT_OR_DROP)
-            choice = "none" if exhausted or refused else "auto"
-            with step("Checking the ticket"):
-                retry = await model.bind_tools(offered, tool_choice=choice).ainvoke(
-                    [*conversation, reply, nudge], config
-                )
+        nudge_text = None if reply.tool_calls else ticket_nudge(reply.text, state)
+        if nudge_text:
+            nudge = HumanMessage(nudge_text)
+            choice = "none" if exhausted or nudge_text == DROP_OFFER else "auto"
+            try:
+                with step("Checking the ticket"):
+                    retry = await model.bind_tools(offered, tool_choice=choice).ainvoke(
+                        [*conversation, reply, nudge], config
+                    )
+            except Exception:
+                logger.exception("Could not check the ticket offer; keeping the answer")
+                retry = reply
             if retry.tool_calls and choice == "auto":
                 return {"messages": [reply, nudge, retry]}
             reply = retry if retry.text.strip() else reply
